@@ -73,6 +73,8 @@ The plugin sends nothing over the network. It reads Kiosk Satellite's screensave
 
 ## Limitations
 
+- With **Return to the previous app** on in Voice Satellite, Kiosk Satellite steps back at the end of a voice turn to the app that was in front, Aerial Views. Aerial Views closes itself once it is covered, so Android would show the home screen. The plugin notices and brings the dashboard back a few seconds later. To avoid the short trip to the home screen, turn **Return to the previous app** off.
+
 - Camera wake requires Kiosk Satellite to keep the camera running in the background. With background listening it does on most devices, but not all (some Samsung devices, for example). On those, use a Home Assistant sensor.
 - Kiosk Satellite alarms are not visible to plugins: the plugin does not return to the kiosk on its own when an alarm rings.
 - Besides the Kiosk Satellite SDK, the plugin uses public Android APIs (opening an activity, following which app is in front). It touches no internal Kiosk Satellite class.

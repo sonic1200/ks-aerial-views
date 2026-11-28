@@ -27,6 +27,8 @@ public final class AerialViewsPlugin implements KioskPlugin {
     /** How long Android gets to show Aerial Views before we try Shizuku or report a failure. */
     static final long LAUNCH_CHECK_MS = 2500;
     static final long WAKE_DEBOUNCE_MS = 3000;
+    /** How long after a voice turn ends Kiosk Satellite gets to go back to its "previous app" before we check. */
+    static final long VOICE_RETURN_CHECK_MS = 2500;
     /** FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_REORDER_TO_FRONT, for am start. */
     static final String REORDER_FLAGS = "0x10020000";
 
@@ -75,6 +77,12 @@ public final class AerialViewsPlugin implements KioskPlugin {
     private boolean suppressUntilScreenOn;
     private boolean wasNight;
     private Scheduler.Task nightTimer;
+    /** A voice turn began while Aerial Views was in front. */
+    private boolean voiceFromAerial;
+    private Scheduler.Task voiceReturn;
+    private long leftAerialAt = Long.MIN_VALUE / 2;
+    /** A voice turn starting this soon after Aerial Views closed is the one that closed it. */
+    static final long VOICE_LINK_MS = 5000;
     private String subscribedEntity = "";
     private String lastEntityState;
     private Scheduler.Task maxTimer;
@@ -464,11 +472,19 @@ public final class AerialViewsPlugin implements KioskPlugin {
                 if (wakePresence && !Boolean.TRUE.equals(payload.get("held"))) wake("presence");
                 return;
             case "ks.wakeword.detected":
+                if (fromAerial()) voiceFromAerial = true;
                 if (wakeVoice) wake("wake word");
                 return;
             case "ks.voice.state":
                 Object state = payload.get("state");
-                if (wakeVoice && state != null && !"idle".equals(state)) wake("voice assistant");
+                if (state != null && !"idle".equals(state)) {
+                    if (fromAerial()) voiceFromAerial = true;
+                    cancel(voiceReturn);
+                    voiceReturn = null;
+                    if (wakeVoice) wake("voice assistant");
+                } else if ("idle".equals(state) && voiceFromAerial) {
+                    onVoiceTurnEnded();
+                }
                 return;
             case "ks.intercom.state":
                 Object call = payload.get("state");
@@ -684,7 +700,54 @@ public final class AerialViewsPlugin implements KioskPlugin {
         }
     }
 
+    /**
+     * With "Return to the previous app" on, Kiosk Satellite steps back at the end of a voice turn to the app that
+     * was in front when it began. Aerial Views closes itself once it is covered, so that app is gone and Android shows
+     * the home screen instead. Bring the dashboard back in that case.
+     */
+    private boolean fromAerial() {
+        return away || scheduler.now() - leftAerialAt < VOICE_LINK_MS;
+    }
+
+    private void onVoiceTurnEnded() {
+        voiceFromAerial = false;
+        if (platform == null) return;
+        cancel(voiceReturn);
+        voiceReturn = scheduler.later(VOICE_RETURN_CHECK_MS, () -> {
+            voiceReturn = null;
+            if (platform.kioskInForeground()) return;
+            if (away) {
+                // Aerial Views stayed in front during the turn. Nothing to repair.
+                return;
+            }
+            final int run = attempt;
+            String error = platform.bringKioskBack();
+            voiceReturn = scheduler.later(RETURN_CHECK_MS, () -> {
+                voiceReturn = null;
+                if (run != attempt || platform.kioskInForeground()) {
+                    status("Back to the dashboard after the voice turn.", false);
+                    command("postponeScreensaver");
+                    return;
+                }
+                String kiosk = platform.kioskComponent();
+                if (kiosk != null && shizukuReady()) {
+                    shizuku(new String[] {"/system/bin/am", "start", "-n", kiosk, "-f", REORDER_FLAGS}, ok -> {
+                        if (ok) {
+                            status("Back to the dashboard after the voice turn (Shizuku).", false);
+                            command("postponeScreensaver");
+                        } else {
+                            status("The voice turn left the home screen in front and the kiosk could not come back.", true);
+                        }
+                    });
+                } else {
+                    status(returnBlocked(error) + " Or turn off Return to the previous app in Voice Satellite.", true);
+                }
+            });
+        });
+    }
+
     private void leaveAway() {
+        if (away) leftAerialAt = scheduler.now();
         away = false;
         returnReason = null;
         returnScreenOff = false;

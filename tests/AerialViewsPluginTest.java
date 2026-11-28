@@ -190,6 +190,8 @@ public final class AerialViewsPluginTest {
         new AerialViewsPluginTest().nightPausesCameraDetection();
         new AerialViewsPluginTest().nightResumesAfterRestart();
         new AerialViewsPluginTest().nightReportsMissingSwitch();
+        new AerialViewsPluginTest().voiceTurnEndingOnHomeScreenComesBack();
+        new AerialViewsPluginTest().voiceTurnStayingOnDashboardDoesNothing();
         System.out.println("AerialViewsPluginTest: all tests passed");
     }
 
@@ -415,6 +417,40 @@ public final class AerialViewsPluginTest {
         check(host.statusError && host.status.contains(FACE), "reports the face switch it cannot find: " + host.status);
         check("tb_8705f".equals(AerialViewsPlugin.slug("TB-8705F")) && "salle_a_manger".equals(AerialViewsPlugin.slug("Salle à manger")),
             "slugs like Home Assistant");
+    }
+
+    void voiceTurnEndingOnHomeScreenComesBack() throws Exception {
+        start(settings());
+        screensaver();
+        clock.advance(10_000);
+        // KS comes forward by itself on the wake word and Aerial Views closes behind it.
+        android.resume();
+        plugin.onEvent("ks.wakeword.detected", payload());
+        plugin.onEvent("ks.voice.state", payload("state", "listening"));
+        plugin.onEvent("ks.voice.state", payload("state", "responding"));
+        // Return to the previous app: KS steps back and the home screen shows.
+        android.foreground = false;
+        plugin.onEvent("ks.voice.state", payload("state", "idle"));
+        int before = android.returns;
+        clock.advance(AerialViewsPlugin.VOICE_RETURN_CHECK_MS);
+        check(android.returns == before + 1, "brings the dashboard back after the voice turn");
+        clock.advance(AerialViewsPlugin.RETURN_CHECK_MS);
+        check(host.status.startsWith("Back to the dashboard after the voice turn") && !host.statusError, host.status);
+    }
+
+    void voiceTurnStayingOnDashboardDoesNothing() throws Exception {
+        start(settings());
+        plugin.onEvent("ks.voice.state", payload("state", "listening"));
+        plugin.onEvent("ks.voice.state", payload("state", "idle"));
+        clock.advance(10_000);
+        check(android.returns == 0, "a turn that began on the dashboard is left alone");
+        screensaver();
+        clock.advance(10_000);
+        android.resume();
+        plugin.onEvent("ks.voice.state", payload("state", "listening"));
+        plugin.onEvent("ks.voice.state", payload("state", "idle"));
+        clock.advance(10_000);
+        check(android.returns == 0, "no return when the kiosk stays in front after the turn");
     }
 
     static void nightMath() {
